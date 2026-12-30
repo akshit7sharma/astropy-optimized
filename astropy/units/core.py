@@ -480,10 +480,14 @@ class UnitBase:
 
         return False
 
-    def _apply_equivalencies(self, unit, other, equivalencies):
+    def _apply_equivalencies(self, unit, other, equivalencies, _raise=True):
         """
         Internal function (used from `get_converter`) to apply
         equivalence pairs.
+
+        If no equivalency applies, a `UnitConversionError` is raised, or,
+        if ``_raise`` is `False`, `None` is returned (which avoids building
+        the error message when the caller would discard it anyway).
         """
 
         def make_converter(scale1, func, scale2):
@@ -502,17 +506,22 @@ class UnitBase:
                     pass
             else:
                 try:
-                    scale1 = funit._to(unit)
-                    scale2 = tunit._to(other)
-                    return make_converter(scale1, a, scale2)
+                    if (scale1 := funit._try_to(unit)) is not None and (
+                        scale2 := tunit._try_to(other)
+                    ) is not None:
+                        return make_converter(scale1, a, scale2)
                 except UnitsError:
                     pass
                 try:
-                    scale1 = tunit._to(unit)
-                    scale2 = funit._to(other)
-                    return make_converter(scale1, b, scale2)
+                    if (scale1 := tunit._try_to(unit)) is not None and (
+                        scale2 := funit._try_to(other)
+                    ) is not None:
+                        return make_converter(scale1, b, scale2)
                 except UnitsError:
                     pass
+
+        if not _raise:
+            return None
 
         def get_err_str(unit: UnitBase) -> str:
             unit_str = unit.to_string("generic")
@@ -564,16 +573,25 @@ class UnitBase:
 
     def _get_converter(self, other, equivalencies=[]):
         # Private function of above that requires other to be a Unit.
+        return self._find_converter(other, equivalencies, True)
+
+    def _get_converter_or_none(self, other, equivalencies=[]):
+        # Like _get_converter, but return None instead of raising a UnitsError
+        # when the units cannot be converted.  Faster for callers that would
+        # catch and discard the error, since its message is never built.
+        return self._find_converter(other, equivalencies, False)
+
+    def _find_converter(self, other, equivalencies, raise_error):
         # Check if we have cached this -- we do this only with simple
         # scalings, since equivalencies can come and go.
         if (converter := _CONVERTER_CACHE.get((self, other))) is not None:
             return converter
         # If not cached, first see if it is just a scaling.
         try:
-            scale = self._to(other)
+            scale = self._try_to(other)
         except UnitsError:
-            pass
-        else:
+            scale = None
+        if scale is not None:
             # Yes, it is a simple scaling.
             if scale == 1.0:
                 # If no conversion is necessary, returns ``unit_scale_converter``
@@ -587,24 +605,36 @@ class UnitBase:
 
         # if that doesn't work, maybe we can do it with equivalencies?
         try:
-            return self._apply_equivalencies(
-                self, other, self._normalize_equivalencies(equivalencies)
+            converter = self._apply_equivalencies(
+                self,
+                other,
+                self._normalize_equivalencies(equivalencies),
+                _raise=raise_error,
             )
-        except UnitsError as exc:
-            # Last hope: maybe other knows how to do it?
-            # We assume the equivalencies have the unit itself as first item.
-            # TODO: maybe better for other to have a `_back_converter` method?
-            if hasattr(other, "equivalencies"):
-                for funit, tunit, _, b in other.equivalencies:
-                    if other is funit:
-                        try:
-                            converter = self._get_converter(tunit, equivalencies)
-                        except Exception:
-                            pass
-                        else:
-                            return lambda v: b(converter(v))
+        except UnitsError as error:
+            exc = error
+        else:
+            if converter is not None:
+                return converter
+            exc = None
 
-            raise exc
+        # Last hope: maybe other knows how to do it?
+        # We assume the equivalencies have the unit itself as first item.
+        # TODO: maybe better for other to have a `_back_converter` method?
+        if hasattr(other, "equivalencies"):
+            for funit, tunit, _, b in other.equivalencies:
+                if other is funit:
+                    try:
+                        converter = self._get_converter_or_none(tunit, equivalencies)
+                    except Exception:
+                        converter = None
+                    if converter is not None:
+                        return lambda v: b(converter(v))
+
+        if exc is None:
+            # Only reached if raise_error is False.
+            return None
+        raise exc
 
     def _to(self, other: "UnitBase") -> UnitScale:
         """
@@ -613,6 +643,18 @@ class UnitBase:
         See `to`, except that a Unit object should be given (i.e., no
         string), and that all defaults are used, i.e., no
         equivalencies and value=1.
+        """
+        if (scale := self._try_to(other)) is None:
+            raise UnitConversionError(
+                f"'{self!r}' is not a scaled version of '{other!r}'"
+            )
+        return scale
+
+    def _try_to(self, other: "UnitBase") -> UnitScale | None:
+        """Like `_to`, but returns `None` if ``other`` is not a scaled version.
+
+        This avoids building an error message when the caller would
+        discard it anyway.  Errors raised while decomposing still propagate.
         """
         # There are many cases where we just want to ensure a Quantity is
         # of a particular unit, without checking whether it's already in
@@ -639,7 +681,7 @@ class UnitBase:
             ):
                 return self_decomposed.scale / other_decomposed.scale
 
-        raise UnitConversionError(f"'{self!r}' is not a scaled version of '{other!r}'")
+        return None
 
     def to(self, other, value=UNITY, equivalencies=[]):
         """

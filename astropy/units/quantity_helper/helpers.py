@@ -12,7 +12,12 @@ from fractions import Fraction
 import numpy as np
 from numpy._core import umath as np_umath
 
-from astropy.units.core import dimensionless_unscaled, one, unit_scale_converter
+from astropy.units.core import (
+    UnitBase,
+    dimensionless_unscaled,
+    one,
+    unit_scale_converter,
+)
 from astropy.units.errors import UnitConversionError, UnitsError, UnitTypeError
 from astropy.utils.compat.numpycompat import (
     NUMPY_LT_2_1,
@@ -78,6 +83,18 @@ def get_converters_and_unit(f, unit1, unit2):
 
     # Try to get a converter from unit2 to unit1.
     if unit1 is None:
+        if isinstance(unit2, UnitBase):
+            # Fast path: find out whether a converter exists without raising
+            # (and thus without building an error message that is discarded).
+            converter = unit2._get_converter_or_none(dimensionless_unscaled)
+            if converter is None:
+                # special case: would be OK if unitless number is zero, inf, nan
+                converters[1 - changeable] = False
+                return converters, unit2
+            converters[changeable] = (
+                None if converter is unit_scale_converter else converter
+            )
+            return converters, dimensionless_unscaled
         try:
             converters[changeable] = get_converter(unit2, dimensionless_unscaled)
         except UnitsError:

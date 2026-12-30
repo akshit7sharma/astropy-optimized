@@ -1055,8 +1055,12 @@ class Quantity(np.ndarray):
             # with "==", but that calculates the scale that we need anyway.
             # TODO: would be better for `unit.to` to have an in-place flag.
             try:
-                scale = self.unit._to(unit)
+                # Like self.unit._to(unit), but returning None on failure
+                # avoids building an error message that would be discarded.
+                scale = self.unit._try_to(unit)
             except Exception:
+                scale = None
+            if scale is None:
                 # Short-cut failed; try default (maybe equivalencies help).
                 value = self._to_value(unit, equivalencies)
             else:
@@ -1792,7 +1796,21 @@ class Quantity(np.ndarray):
             # but anything with a unit attribute will use that.
             try:
                 as_quantity = Quantity(value)
-                _value = as_quantity.to_value(unit)
+                if (
+                    as_quantity.unit is dimensionless_unscaled
+                    and type(as_quantity) is Quantity
+                    and as_quantity.dtype.kind in "biufc"
+                    and isinstance(unit, UnitBase)
+                    and dimensionless_unscaled._get_converter_or_none(unit) is None
+                    and not hasattr(value, "unit")
+                    and can_have_arbitrary_unit(as_quantity.value)
+                ):
+                    # Same result as the "last chance" below, but without
+                    # first building the (discarded) conversion error, which
+                    # is slow.  E.g., q != 0 for a quantity with a unit.
+                    _value = as_quantity.value
+                else:
+                    _value = as_quantity.to_value(unit)
             except UnitsError:
                 # last chance: if this was not something with a unit
                 # and is all 0, inf, or nan, we treat it as arbitrary unit.
