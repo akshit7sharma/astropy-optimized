@@ -2262,7 +2262,7 @@ class Table:
     ) -> None:
         # If the item is a string then it must be the name of a column.
         # If that column doesn't already exist then create it now.
-        if isinstance(item, str) and item not in self.colnames:
+        if isinstance(item, str) and item not in self.columns:
             self.add_column(value, name=item, copy=True)
 
         else:
@@ -2381,6 +2381,14 @@ class Table:
     @property
     def colnames(self) -> list[str]:
         return list(self.columns.keys())
+
+    def _has_colname(self, name) -> bool:
+        """Whether ``name in self.colnames``, without building that list."""
+        try:
+            return name in self.columns
+        except TypeError:
+            # Unhashable ``name``: fall back to the list comparison.
+            return name in self.colnames
 
     @staticmethod
     def _is_list_or_tuple_of_str(names) -> bool:
@@ -2727,14 +2735,13 @@ class Table:
         old_col = None
 
         # sys.getrefcount is CPython specific and not on PyPy.
-        if (
-            "refcount" in warns
-            and name in self.colnames
-            and hasattr(sys, "getrefcount")
-        ):
+        # Check membership on the columns dict directly; ``self.colnames``
+        # builds a new list of all names, which is slow for wide tables.
+        has_name = self._has_colname(name)
+        if "refcount" in warns and has_name and hasattr(sys, "getrefcount"):
             refcount = sys.getrefcount(self[name])
 
-        if name in self.colnames:
+        if has_name:
             old_col = self[name]
 
         # This may raise an exception (e.g. t['a'] = 1) in which case none of
@@ -2821,7 +2828,7 @@ class Table:
             >>> float_a = t['a'].astype(float)
             >>> t.replace_column('a', float_a)
         """
-        if name not in self.colnames:
+        if not self._has_colname(name):
             raise ValueError(f"column name {name} is not in the table")
 
         if self[name].info.indices:
